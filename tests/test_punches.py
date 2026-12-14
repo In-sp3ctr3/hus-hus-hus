@@ -1,7 +1,7 @@
 import math
 from collections import namedtuple
 
-from hushus.punches import ARMS, PunchDetector, extension
+from hushus.punches import ARMS, ComboCounter, Punch, PunchDetector, extension
 
 Point = namedtuple("Point", "x y z visibility", defaults=(1.0,))
 
@@ -65,3 +65,11 @@ def test_arm_must_return_to_guard_before_the_next_punch():
 def test_untracked_arm_is_ignored():
     frames = [(0.0, {}), (0.1, {"right": 0.95, "visibility": 0.2})]
     assert run(PunchDetector(), frames) == []
+
+
+def test_combo_counts_quick_punches_and_resets_after_a_pause():
+    combo = ComboCounter(gap=1.0)
+    counts = [combo.add(Punch("left", t)) for t in (0.0, 0.4, 0.9, 2.5)]
+    assert counts == [1, 2, 3, 1]
+    assert combo.active(3.0)
+    assert not combo.active(3.6)

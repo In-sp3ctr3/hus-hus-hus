@@ -71,3 +71,20 @@ class PunchDetector:
                     punches.append(Punch(arm, now))
                 self._left_guard_at[arm] = None
         return punches
+
+
+class ComboCounter:
+    """Counts punches thrown in quick succession: one, two, three."""
+
+    def __init__(self, gap=1.0):
+        self.gap = gap
+        self.count = 0
+        self._last = -math.inf
+
+    def add(self, punch):
+        self.count = self.count + 1 if self.active(punch.time) else 1
+        self._last = punch.time
+        return self.count
+
+    def active(self, now):
+        return now - self._last <= self.gap
