@@ -40,7 +40,7 @@ def model_path():
         MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
         partial = MODEL_PATH.with_suffix(".part")
         urllib.request.urlretrieve(MODEL_URL, partial)
-        partial.rename(MODEL_PATH)
+        partial.replace(MODEL_PATH)
     return MODEL_PATH
 
 
@@ -84,6 +84,10 @@ def run(args):
     capture = cv2.VideoCapture(source)
     if not capture.isOpened():
         raise SystemExit(f"Couldn't open video source {args.source!r}.")
+    # POS_MSEC is unreliable on some backends, and the landmarker rejects
+    # timestamps that don't increase, so time files by frame count instead.
+    file_fps = capture.get(cv2.CAP_PROP_FPS) or 30
+    frame_index = 0
 
     detector = PunchDetector(extended=args.extended, max_duration=args.max_duration)
     combo = ComboCounter()
@@ -105,7 +109,8 @@ def run(args):
                 frame = cv2.flip(frame, 1)  # mirror, so it feels like a mirror
                 now = time.monotonic() - start
             else:
-                now = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                now = frame_index / file_fps
+                frame_index += 1
 
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             result = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(now * 1000))
