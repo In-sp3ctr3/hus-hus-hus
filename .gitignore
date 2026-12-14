@@ -1,0 +1,7 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Fetched with scripts/fetch_sounds.sh, not redistributed.
+sounds/*.wav
