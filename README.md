@@ -12,7 +12,8 @@ the same thing for dabs.
 
 ## Setup
 
-Needs Python 3.10–3.12, plus `yt-dlp` and `ffmpeg` to fetch the sound.
+Runs on macOS and Linux with Python 3.10–3.12. Fetching the sound needs
+`yt-dlp` and `ffmpeg`.
 
 ```bash
 python3.12 -m venv .venv
@@ -30,7 +31,7 @@ cuts it into `sounds/hus1.wav` … `hus6.wav`. Each punch plays the next one.
 hushus
 ```
 
-Stand far enough back that your head, shoulders and both arms are in frame.
+Run it from the repo root so it finds `sounds/`. Stand far enough back that your head, shoulders and both arms are in frame.
 The first run downloads the pose model (about 9 MB) to `~/.cache/hushus`.
 Press `Q` or `Esc` to quit. On macOS, allow camera access for your terminal
 if it asks.

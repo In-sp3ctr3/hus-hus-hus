@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Shadowbox at your webcam and every punch goes HUS."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.13"
 dependencies = [
     "mediapipe>=0.10.14,<0.11",
     "opencv-contrib-python>=4.9",
