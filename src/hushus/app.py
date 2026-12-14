@@ -1,0 +1,151 @@
+"""Webcam loop: tracks your pose, spots punches, plays a HUS for each one."""
+
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+import time
+import urllib.request
+
+import cv2
+import mediapipe as mp
+import numpy as np
+from mediapipe.tasks.python import vision
+
+from hushus.punches import ARMS, ComboCounter, PunchDetector
+from hushus.sound import HusPlayer
+
+MODEL_URL = (
+    "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+    "pose_landmarker_full/float16/1/pose_landmarker_full.task"
+)
+MODEL_PATH = Path.home() / ".cache" / "hushus" / "pose_landmarker_full.task"
+WINDOW = "hus hus hus"
+POPUP_SECONDS = 0.8
+# BGR, cycled per punch so a combo doesn't read as one blob.
+POPUP_COLORS = [(0, 215, 255), (90, 90, 255), (255, 170, 60)]
+FONT = cv2.FONT_HERSHEY_DUPLEX
+
+
+@dataclass
+class Popup:
+    x: int
+    y: int
+    born: float
+    color: tuple
+
+
+def model_path():
+    if not MODEL_PATH.exists():
+        print("Downloading the pose model (about 9 MB)...", flush=True)
+        MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+        partial = MODEL_PATH.with_suffix(".part")
+        urllib.request.urlretrieve(MODEL_URL, partial)
+        partial.rename(MODEL_PATH)
+    return MODEL_PATH
+
+
+def to_pixels(landmark, frame):
+    height, width = frame.shape[:2]
+    return int(landmark.x * width), int(landmark.y * height)
+
+
+def draw_arms(frame, landmarks):
+    for joints in ARMS.values():
+        points = [to_pixels(landmarks[i], frame) for i in joints]
+        cv2.polylines(frame, [np.array(points, dtype=np.int32)], False, (255, 255, 255), 3, cv2.LINE_AA)
+        for point in points:
+            cv2.circle(frame, point, 6, (255, 255, 255), -1, cv2.LINE_AA)
+
+
+def draw_popups(frame, popups, now):
+    for popup in popups:
+        age = (now - popup.born) / POPUP_SECONDS
+        layer = frame.copy()
+        origin = (popup.x - 60, popup.y - 40 - int(80 * age))
+        cv2.putText(layer, "HUS", origin, FONT, 2.2, (0, 0, 0), 12, cv2.LINE_AA)
+        cv2.putText(layer, "HUS", origin, FONT, 2.2, popup.color, 5, cv2.LINE_AA)
+        cv2.addWeighted(layer, 1 - age, frame, age, 0, dst=frame)
+
+
+def draw_hud(frame, total, combo, detector, now, debug):
+    cv2.putText(frame, f"punches {total}", (20, 40), FONT, 1, (255, 255, 255), 2, cv2.LINE_AA)
+    if combo.active(now) and combo.count > 1:
+        cv2.putText(frame, f"{combo.count} combo", (20, 110), FONT, 2.2, (0, 0, 0), 10, cv2.LINE_AA)
+        cv2.putText(frame, f"{combo.count} combo", (20, 110), FONT, 2.2, (0, 215, 255), 4, cv2.LINE_AA)
+    if debug:
+        for row, (arm, reach) in enumerate(detector.extensions.items()):
+            text = f"{arm}: {'-' if reach is None else f'{reach:.2f}'}"
+            cv2.putText(frame, text, (20, frame.shape[0] - 20 - 30 * row), FONT, 0.8, (0, 255, 0), 2, cv2.LINE_AA)
+
+
+def run(args):
+    source = int(args.source) if args.source.isdigit() else args.source
+    from_camera = isinstance(source, int)
+    capture = cv2.VideoCapture(source)
+    if not capture.isOpened():
+        raise SystemExit(f"Couldn't open video source {args.source!r}.")
+
+    detector = PunchDetector(extended=args.extended, max_duration=args.max_duration)
+    combo = ComboCounter()
+    player = HusPlayer(args.sounds)
+    popups = []
+    total = 0
+
+    options = vision.PoseLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path())),
+        running_mode=vision.RunningMode.VIDEO,
+    )
+    with vision.PoseLandmarker.create_from_options(options) as landmarker:
+        start = time.monotonic()
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            if from_camera:
+                frame = cv2.flip(frame, 1)  # mirror, so it feels like a mirror
+                now = time.monotonic() - start
+            else:
+                now = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
+
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            result = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(now * 1000))
+
+            if result.pose_landmarks:
+                landmarks = result.pose_landmarks[0]
+                draw_arms(frame, landmarks)
+                for punch in detector.update(result.pose_world_landmarks[0], now):
+                    total += 1
+                    combo.add(punch)
+                    player.play()
+                    x, y = to_pixels(landmarks[ARMS[punch.arm][2]], frame)
+                    popups.append(Popup(x, y, now, POPUP_COLORS[total % len(POPUP_COLORS)]))
+                    if args.debug:
+                        print(f"{now:6.2f}s  {punch.arm:5}  combo {combo.count}")
+
+            popups = [p for p in popups if now - p.born < POPUP_SECONDS]
+            draw_popups(frame, popups, now)
+            draw_hud(frame, total, combo, detector, now, args.debug)
+            cv2.imshow(WINDOW, frame)
+            if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+                break
+
+    capture.release()
+    cv2.destroyAllWindows()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Shadowbox at your webcam and every punch goes HUS.")
+    parser.add_argument("--source", default="0", help="camera index or path to a video file (default: 0)")
+    parser.add_argument("--sounds", default="sounds", help="folder with hus*.wav clips (default: sounds)")
+    parser.add_argument(
+        "--extended", type=float, default=0.85, help="how straight the arm must get to count, 0-1 (default: 0.85)"
+    )
+    parser.add_argument(
+        "--max-duration", type=float, default=0.35, help="seconds a punch may take from guard (default: 0.35)"
+    )
+    parser.add_argument("--debug", action="store_true", help="show arm extension and log punches")
+    run(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()
