@@ -32,9 +32,6 @@ class MotionPunchDetector:
         self.threshold = threshold
         self.min_gap = min_gap
         self.level = 0.0
-        # Which pixels moved in the last frame, at SIZE resolution. The app
-        # draws a trail from it.
-        self.moving = np.zeros(SIZE[::-1], np.float32)
         self._previous_frame = None
         self._previous_level = 0.0
         self._candidate = None  # (level, time, x, y) of the last frame
@@ -48,7 +45,6 @@ class MotionPunchDetector:
 
         moving = cv2.absdiff(gray, previous) > PIXEL_CHANGE
         level = float(moving.mean())
-        self.moving = moving.astype(np.float32)
         ys, xs = np.nonzero(moving)
         x, y = (xs.mean() / SIZE[0], ys.mean() / SIZE[1]) if len(xs) else (0.5, 0.5)
 

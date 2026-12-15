@@ -48,8 +48,7 @@ hushus --close-up
 
 It doesn't track your arms at all. A punch is the biggest, fastest thing that
 happens in the picture, so it counts bursts where a large part of the frame
-changes at once. Whatever moves leaves a glowing trail, and each punch sets
-off a shockwave and a screen shake. It catches hooks as well as straight punches, but anything
+changes at once. It catches hooks as well as straight punches, but anything
 big and sudden counts too, like leaning in or waving. If it triggers too
 easily, raise `--motion-threshold`; if it misses punches, lower it.
 
