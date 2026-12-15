@@ -2,11 +2,8 @@
 
 import argparse
 import itertools
-import json
 from dataclasses import dataclass, replace
 from pathlib import Path
-import queue
-import threading
 import time
 import urllib.request
 
@@ -14,7 +11,7 @@ import cv2
 import mediapipe as mp
 from mediapipe.tasks.python import vision
 
-from hushus.closeup import ClosePunchDetector
+from hushus.motion import MotionPunchDetector
 from hushus.overlay import draw_hand, draw_pose
 from hushus.punches import ARMS, ComboCounter, PunchDetector
 from hushus.sound import HusPlayer
@@ -30,7 +27,7 @@ WINDOW = "hus hus hus"
 # Running both trackers on every frame is too slow for camera speed, so the
 # one that only draws runs every other frame and reuses its last result, which
 # is one frame old and doesn't show. In pose mode that's the hand tracker; in
-# close-up mode the punch model needs the hands, so the pose tracker.
+# close-up mode the hand tracker filters out pull-backs, so the pose tracker.
 EVERY_OTHER = 2
 POPUP_SECONDS = 0.8
 # BGR, cycled per punch so a combo doesn't read as one blob.
@@ -44,44 +41,6 @@ class Popup:
     y: int
     born: float
     color: tuple
-
-
-class Recorder:
-    """Saves raw frames to an .mp4 and their real times to a .times.json beside it.
-
-    Encoding runs on a background thread, so recording doesn't slow the app
-    down and the footage matches what the detector sees live. The file's own
-    frame rate is nominal: webcams drop frames, so replays use the saved times.
-    """
-
-    def __init__(self, path):
-        self.path = Path(path)
-        self.times = []
-        # ponytail: unbounded, fine while the encoder keeps up; bound it if memory grows.
-        self._frames = queue.Queue()
-        self._thread = threading.Thread(target=self._write)
-        self._thread.start()
-
-    def add(self, frame, now):
-        self.times.append(round(now, 4))
-        self._frames.put(frame)
-
-    def _write(self):
-        writer = None
-        while (frame := self._frames.get()) is not None:
-            if writer is None:
-                writer = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*"mp4v"), 30, frame.shape[1::-1])
-            writer.write(frame)
-        if writer is not None:
-            writer.release()
-
-    def close(self):
-        self._frames.put(None)
-        self._thread.join()
-        self.path.with_suffix(".times.json").write_text(json.dumps(self.times))
-        if len(self.times) > 1:
-            seconds = self.times[-1] - self.times[0]
-            print(f"Saved {self.path}: {len(self.times)} frames over {seconds:.1f} s ({len(self.times) / seconds:.1f} fps).")
 
 
 def model_path(name):
@@ -152,16 +111,14 @@ def run(args):
     if not capture.isOpened():
         raise SystemExit(f"Couldn't open video source {args.source!r}.")
     # POS_MSEC is unreliable on some backends, and the landmarker rejects
-    # timestamps that don't increase, so time files by the times saved with
-    # a recording, or else by frame count.
+    # timestamps that don't increase, so time files by frame count instead.
     file_fps = capture.get(cv2.CAP_PROP_FPS) or 30
-    times_path = Path(args.source).with_suffix(".times.json")
-    file_times = json.loads(times_path.read_text()) if not from_camera and times_path.exists() else None
     frame_index = 0
-    recorder = Recorder(args.record) if args.record else None
+    recorder = None
+    recorded = 0
 
     if args.close_up:
-        detector = ClosePunchDetector(threshold=args.threshold)
+        detector = MotionPunchDetector(threshold=args.motion_threshold)
     else:
         detector = PunchDetector(extended=args.extended, max_duration=args.max_duration)
     combo = ComboCounter()
@@ -183,11 +140,15 @@ def run(args):
                 frame = cv2.flip(frame, 1)  # mirror, so it feels like a mirror
                 now = time.monotonic() - start
             else:
-                now = file_times[frame_index] if file_times else frame_index / file_fps
+                now = frame_index / file_fps
                 frame_index += 1
 
-            if recorder is not None:
-                recorder.add(frame.copy(), now)  # before anything is drawn on it
+            if args.record:
+                if recorder is None:
+                    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                    recorder = cv2.VideoWriter(args.record, fourcc, file_fps, frame.shape[1::-1])
+                recorder.write(frame)  # before anything is drawn on it
+                recorded += 1
 
             if previous is not None and now > previous:
                 fps = 0.9 * fps + 0.1 / (now - previous) if fps else 1 / (now - previous)
@@ -201,7 +162,7 @@ def run(args):
 
             # Before drawing anything, or the overlay itself would count as motion.
             if args.close_up:
-                punches = detector.update(frame, now, hands.hand_landmarks)
+                punches = detector.update(frame, now, hands=len(hands.hand_landmarks))
             else:
                 punches = punches_from_pose(detector, pose, now)
 
@@ -229,7 +190,10 @@ def run(args):
 
     capture.release()
     if recorder is not None:
-        recorder.close()
+        recorder.release()
+        # Webcams drop frames in low light, so the file's frame rate can be
+        # off. The real duration lets a replay be checked against it.
+        print(f"Saved {args.record}: {recorded} frames over {now:.1f} s ({recorded / now:.1f} fps).")
     cv2.destroyAllWindows()
 
 
@@ -246,14 +210,14 @@ def main():
     parser.add_argument(
         "--close-up",
         action="store_true",
-        help="for when you're close to the camera and your elbows are out of frame: a model trained on "
-        "labelled punches spots them from motion and the hand tracker",
+        help="for when you're close to the camera and your elbows are out of frame: count bursts of motion "
+        "instead of tracking your arms",
     )
     parser.add_argument(
-        "--threshold",
+        "--motion-threshold",
         type=float,
-        default=0.7,
-        help="close-up mode: how sure the model must be to count a punch, 0-1 (default: 0.7)",
+        default=0.03,
+        help="close-up mode: share of the frame that has to move to count as a punch (default: 0.03)",
     )
     parser.add_argument("--record", metavar="PATH", help="save the raw camera feed to an .mp4, to replay with --source")
     parser.add_argument("--debug", action="store_true", help="show what the detector measures and log punches")
