@@ -14,8 +14,9 @@ def fist(left, size=300):
 
 
 def run(detector, frames, fps=30):
+    """Feeds the frames after a second of stillness, so warm-up is over."""
     punches = []
-    for index, frame in enumerate(frames):
+    for index, frame in enumerate([BLANK] * fps + frames):
         punches += detector.update(frame, index / fps)
     return punches
 
@@ -42,3 +43,9 @@ def test_punch_and_pull_back_count_once():
 def test_punches_further_apart_than_min_gap_both_count():
     frames = [BLANK, BLANK, fist(left=True), BLANK] + [BLANK] * 10 + [fist(left=False), BLANK, BLANK]
     assert [p.arm for p in run(MotionPunchDetector(), frames)] == ["left", "right"]
+
+
+def test_camera_warming_up_is_not_a_punch():
+    detector = MotionPunchDetector()
+    frames = [BLANK, fist(left=True), BLANK, BLANK]
+    assert [p for index, frame in enumerate(frames) for p in detector.update(frame, index / 30)] == []
