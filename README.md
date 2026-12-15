@@ -3,8 +3,9 @@
 Shadowbox at your webcam and every punch goes *HUS*. Throw a one-two-three
 and you get the full *hus, hus, hus*.
 
-It tracks your shoulders, elbows and wrists with MediaPipe's pose model and
-counts a punch whenever an arm snaps from your guard to fully extended.
+It tracks your upper body with MediaPipe's pose model and your hands with its
+hand model, draws the skeletons it sees, and counts a punch whenever an arm
+snaps from your guard to fully extended.
 Punches thrown within a second of each other build a combo.
 
 Inspired by [zoeRam1/husshuss](https://github.com/zoeRam1/husshuss), which does
@@ -33,7 +34,8 @@ hushus
 
 Run it from the repo root so it finds `sounds/`. Stand far enough back that your head, shoulders and both arms are in frame,
 fists included when your arms are out. About 2 m works for a laptop camera.
-The first run downloads the pose model (about 9 MB) to `~/.cache/hushus`.
+The first run downloads the pose and hand models (about 17 MB together) to
+`~/.cache/hushus`.
 Press `Q` or `Esc` to quit. On macOS, allow camera access for your terminal
 if it asks.
 
@@ -46,7 +48,8 @@ desk, use close-up mode:
 hushus --close-up
 ```
 
-It doesn't track your arms at all. A punch is the biggest, fastest thing that
+The trackers still draw your skeleton and hands, but they don't decide what
+counts. A punch is the biggest, fastest thing that
 happens in the picture, so it counts bursts where a large part of the frame
 changes at once. It catches hooks as well as straight punches, but anything
 big and sudden counts too, like leaning in or waving. If it triggers too
