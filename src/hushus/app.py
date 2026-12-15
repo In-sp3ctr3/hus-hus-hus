@@ -113,6 +113,8 @@ def run(args):
     # timestamps that don't increase, so time files by frame count instead.
     file_fps = capture.get(cv2.CAP_PROP_FPS) or 30
     frame_index = 0
+    recorder = None
+    recorded = 0
 
     if args.close_up:
         detector = MotionPunchDetector(threshold=args.motion_threshold)
@@ -139,6 +141,13 @@ def run(args):
             else:
                 now = frame_index / file_fps
                 frame_index += 1
+
+            if args.record:
+                if recorder is None:
+                    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                    recorder = cv2.VideoWriter(args.record, fourcc, file_fps, frame.shape[1::-1])
+                recorder.write(frame)  # before anything is drawn on it
+                recorded += 1
 
             if previous is not None and now > previous:
                 fps = 0.9 * fps + 0.1 / (now - previous) if fps else 1 / (now - previous)
@@ -178,6 +187,11 @@ def run(args):
                 break
 
     capture.release()
+    if recorder is not None:
+        recorder.release()
+        # Webcams drop frames in low light, so the file's frame rate can be
+        # off. The real duration lets a replay be checked against it.
+        print(f"Saved {args.record}: {recorded} frames over {now:.1f} s ({recorded / now:.1f} fps).")
     cv2.destroyAllWindows()
 
 
@@ -203,6 +217,7 @@ def main():
         default=0.03,
         help="close-up mode: share of the frame that has to move to count as a punch (default: 0.03)",
     )
+    parser.add_argument("--record", metavar="PATH", help="save the raw camera feed to an .mp4, to replay with --source")
     parser.add_argument("--debug", action="store_true", help="show what the detector measures and log punches")
     run(parser.parse_args())
 
