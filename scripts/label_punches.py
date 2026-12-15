@@ -1,4 +1,4 @@
-"""Label the bursts of motion in a recording as punches or not.
+"""Mark every punch in a recorded session.
 
 Record a session first:
 
@@ -8,12 +8,13 @@ then label it:
 
     python scripts/label_punches.py session.mp4
 
-Every burst of motion is replayed slowly in a loop, with a red border on the
-frame where the motion peaked. Press P if your fist was going out in a punch
-and N if it wasn't (pulling back to guard, adjusting your hands, leaning).
-One punch often shows up as two bursts, out and back; only the first is P. B goes back one,
-Q saves and quits. Labels are saved next to the video as
-session.labels.json after every key press, so you can stop and resume.
+The video plays at quarter speed. Tap Space each time a fist goes out, so a
+1-2-3 combo is three taps. Marks are saved next to the video as
+session.punches.json after every change, so you can stop and resume.
+
+    Space  mark a punch here        K      pause / play
+    X      delete the nearest mark  , .    step one frame (when paused)
+    J L    jump back / ahead 1 s    Q      save and quit
 """
 
 import argparse
@@ -22,90 +23,101 @@ from pathlib import Path
 
 import cv2
 
-from hushus.motion import MotionPunchDetector
-
-# Looser than the app's settings, so nothing that might be a punch is missed.
-# The model learns which of these are real.
-CANDIDATE_THRESHOLD = 0.02
-CANDIDATE_GAP = 0.15
-BEFORE, AFTER = 0.4, 0.3  # seconds of video shown around each peak
 DISPLAY_WIDTH = 960
+FLASH_FRAMES = 2  # how long "PUNCH" shows around a mark
+DELETE_RADIUS = 6  # frames either side of the playhead that X looks for a mark in
 
 
-def find_candidates(path):
-    capture = cv2.VideoCapture(str(path))
-    fps = capture.get(cv2.CAP_PROP_FPS) or 30
-    detector = MotionPunchDetector(threshold=CANDIDATE_THRESHOLD, min_gap=CANDIDATE_GAP, warmup=0)
-    peaks = []
-    index = 0
-    while True:
-        ok, frame = capture.read()
+class Video:
+    """Frame-accurate access to a video file, reading ahead sequentially when it can."""
+
+    def __init__(self, path):
+        self._capture = cv2.VideoCapture(str(path))
+        self.fps = self._capture.get(cv2.CAP_PROP_FPS) or 30
+        self.length = int(self._capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        self._next = 0
+
+    def frame(self, index):
+        if index != self._next:
+            self._capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+        ok, frame = self._capture.read()
+        self._next = index + 1
         if not ok:
-            break
-        peaks += [round(punch.time * fps) for punch in detector.update(frame, index / fps)]
-        index += 1
-    capture.release()
-    return peaks, fps
-
-
-def read_clip(capture, peak, fps):
-    first = max(0, peak - round(BEFORE * fps))
-    capture.set(cv2.CAP_PROP_POS_FRAMES, first)
-    clip = []
-    for index in range(first, peak + round(AFTER * fps) + 1):
-        ok, frame = capture.read()
-        if not ok:
-            break
+            return None
         height = round(frame.shape[0] * DISPLAY_WIDTH / frame.shape[1])
-        frame = cv2.resize(frame, (DISPLAY_WIDTH, height))
-        if index == peak:
-            cv2.rectangle(frame, (0, 0), (DISPLAY_WIDTH - 1, height - 1), (0, 0, 255), 8)
-        clip.append(frame)
-    return clip
+        return cv2.resize(frame, (DISPLAY_WIDTH, height))
+
+
+def draw(frame, index, video, marks, paused):
+    height = frame.shape[0]
+    if any(abs(index - mark) <= FLASH_FRAMES for mark in marks):
+        cv2.rectangle(frame, (0, 0), (DISPLAY_WIDTH - 1, height - 1), (0, 0, 255), 10)
+        put_text(frame, "PUNCH", (DISPLAY_WIDTH // 2 - 70, 80), 1.6)
+    put_text(frame, f"{index / video.fps:6.2f}s  {len(marks)} punches{'  PAUSED' if paused else ''}", (15, 35), 0.8)
+    put_text(frame, "Space punch  K pause  X delete  , . step  J L 1s  Q quit", (15, height - 45), 0.6)
+
+    # Timeline: a tick per mark and the playhead.
+    bar = height - 20
+    cv2.line(frame, (10, bar), (DISPLAY_WIDTH - 10, bar), (200, 200, 200), 2)
+    def to_x(frame_index):
+        return 10 + int((DISPLAY_WIDTH - 20) * frame_index / max(1, video.length - 1))
+
+    for mark in marks:
+        cv2.line(frame, (to_x(mark), bar - 8), (to_x(mark), bar + 8), (0, 0, 255), 2)
+    cv2.circle(frame, (to_x(index), bar), 6, (255, 255, 255), -1)
+
+
+def put_text(frame, text, origin, scale):
+    cv2.putText(frame, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 5, cv2.LINE_AA)
+    cv2.putText(frame, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 2, cv2.LINE_AA)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("video", type=Path)
+    parser.add_argument("--speed", type=float, default=0.25, help="playback speed (default: 0.25)")
     args = parser.parse_args()
 
-    labels_path = args.video.with_suffix(".labels.json")
-    print("Finding bursts of motion...", flush=True)
-    peaks, fps = find_candidates(args.video)
-    saved = json.loads(labels_path.read_text())["labels"] if labels_path.exists() else {}
-    labels = {int(frame): label for frame, label in saved.items()}
+    marks_path = args.video.with_suffix(".punches.json")
+    video = Video(args.video)
+    marks = set(json.loads(marks_path.read_text())["punches"]) if marks_path.exists() else set()
+    index = max(0, max(marks, default=0) - round(video.fps))  # resume a second before the last mark
+    paused = False
+    delay = max(1, int(1000 / (video.fps * args.speed)))
 
-    capture = cv2.VideoCapture(str(args.video))
-    position = next((i for i, peak in enumerate(peaks) if peak not in labels), len(peaks))
-    while position < len(peaks):
-        peak = peaks[position]
-        clip = read_clip(capture, peak, fps)
-        tick = 0
-        while True:
-            frame = clip[tick % len(clip)].copy()
-            status = f"{position + 1}/{len(peaks)}  at {peak / fps:.1f}s  {labels.get(peak, 'unlabelled')}"
-            for text, y in ((status, 35), ("P punch   N not   B back   Q quit", 70)):
-                cv2.putText(frame, text, (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 0), 5, cv2.LINE_AA)
-                cv2.putText(frame, text, (15, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
-            cv2.imshow("label punches", frame)
-            key = cv2.waitKey(int(2000 / fps)) & 0xFF  # half speed
-            tick += 1
-            if key in (ord("p"), ord("n")):
-                labels[peak] = "punch" if key == ord("p") else "not"
-                position += 1
-                break
-            if key == ord("b"):
-                position = max(0, position - 1)
-                break
-            if key == ord("q"):
-                position = len(peaks)
-                break
-        labels_path.write_text(json.dumps({"fps": fps, "labels": labels}, indent=1))
+    while 0 <= index < video.length:
+        frame = video.frame(index)
+        if frame is None:
+            break
+        draw(frame, index, video, marks, paused)
+        cv2.imshow("label punches", frame)
+        key = cv2.waitKey(0 if paused else delay) & 0xFF
 
-    capture.release()
+        changed = True
+        if key == ord(" "):
+            marks.add(index)
+        elif key == ord("x"):
+            nearby = [mark for mark in marks if abs(mark - index) <= DELETE_RADIUS]
+            if nearby:
+                marks.remove(min(nearby, key=lambda mark: abs(mark - index)))
+        else:
+            changed = False
+
+        if changed:
+            marks_path.write_text(json.dumps({"fps": video.fps, "punches": sorted(marks)}))
+        if key == ord("q"):
+            break
+        if key == ord("k"):
+            paused = not paused
+            continue
+        step = {ord(","): -1, ord("."): 1, ord("j"): -round(video.fps), ord("l"): round(video.fps)}.get(key)
+        if step is not None:
+            index = min(max(0, index + step), video.length - 1)
+        elif not paused:
+            index += 1
+
     cv2.destroyAllWindows()
-    punches = sum(label == "punch" for label in labels.values())
-    print(f"{len(labels)}/{len(peaks)} labelled ({punches} punches). Saved {labels_path}.")
+    print(f"{len(marks)} punches marked. Saved {marks_path}.")
 
 
 if __name__ == "__main__":
