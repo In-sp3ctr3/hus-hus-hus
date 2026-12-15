@@ -1,7 +1,8 @@
 """Webcam loop: tracks your pose, spots punches, plays a HUS for each one."""
 
 import argparse
-from dataclasses import dataclass
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
 from pathlib import Path
 import time
 import urllib.request
@@ -11,6 +12,7 @@ import mediapipe as mp
 import numpy as np
 from mediapipe.tasks.python import vision
 
+from hushus.motion import MotionPunchDetector
 from hushus.punches import ARMS, ComboCounter, PunchDetector
 from hushus.sound import HusPlayer
 
@@ -73,9 +75,30 @@ def draw_hud(frame, total, combo, detector, now, debug):
         cv2.putText(frame, f"{combo.count} combo", (20, 110), FONT, 2.2, (0, 0, 0), 10, cv2.LINE_AA)
         cv2.putText(frame, f"{combo.count} combo", (20, 110), FONT, 2.2, (0, 215, 255), 4, cv2.LINE_AA)
     if debug:
-        for row, (arm, reach) in enumerate(detector.extensions.items()):
-            text = f"{arm}: {'-' if reach is None else f'{reach:.2f}'}"
+        for row, text in enumerate(detector.readout()):
             cv2.putText(frame, text, (20, frame.shape[0] - 20 - 30 * row), FONT, 0.8, (0, 255, 0), 2, cv2.LINE_AA)
+
+
+def create_landmarker():
+    options = vision.PoseLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path())),
+        running_mode=vision.RunningMode.VIDEO,
+    )
+    return vision.PoseLandmarker.create_from_options(options)
+
+
+def punches_from_pose(landmarker, detector, frame, now):
+    """Runs pose tracking on the frame, draws the arms and returns the punches."""
+    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+    result = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(now * 1000))
+    if not result.pose_landmarks:
+        return []
+    landmarks = result.pose_landmarks[0]
+    draw_arms(frame, landmarks)
+    return [
+        replace(punch, where=(landmarks[ARMS[punch.arm][2]].x, landmarks[ARMS[punch.arm][2]].y))
+        for punch in detector.update(result.pose_world_landmarks[0], now)
+    ]
 
 
 def run(args):
@@ -89,17 +112,17 @@ def run(args):
     file_fps = capture.get(cv2.CAP_PROP_FPS) or 30
     frame_index = 0
 
-    detector = PunchDetector(extended=args.extended, max_duration=args.max_duration)
+    if args.close_up:
+        detector = MotionPunchDetector(threshold=args.motion_threshold)
+    else:
+        detector = PunchDetector(extended=args.extended, max_duration=args.max_duration)
     combo = ComboCounter()
     player = HusPlayer(args.sounds)
     popups = []
     total = 0
 
-    options = vision.PoseLandmarkerOptions(
-        base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path())),
-        running_mode=vision.RunningMode.VIDEO,
-    )
-    with vision.PoseLandmarker.create_from_options(options) as landmarker:
+    # Close-up mode works on raw motion and doesn't need the pose model.
+    with nullcontext() if args.close_up else create_landmarker() as landmarker:
         start = time.monotonic()
         while True:
             ok, frame = capture.read()
@@ -112,20 +135,20 @@ def run(args):
                 now = frame_index / file_fps
                 frame_index += 1
 
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            result = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(now * 1000))
+            if args.close_up:
+                punches = detector.update(frame, now)
+            else:
+                punches = punches_from_pose(landmarker, detector, frame, now)
 
-            if result.pose_landmarks:
-                landmarks = result.pose_landmarks[0]
-                draw_arms(frame, landmarks)
-                for punch in detector.update(result.pose_world_landmarks[0], now):
-                    total += 1
-                    combo.add(punch)
-                    player.play()
-                    x, y = to_pixels(landmarks[ARMS[punch.arm][2]], frame)
-                    popups.append(Popup(x, y, now, POPUP_COLORS[total % len(POPUP_COLORS)]))
-                    if args.debug:
-                        print(f"{now:6.2f}s  {punch.arm:5}  combo {combo.count}")
+            for punch in punches:
+                total += 1
+                combo.add(punch)
+                player.play()
+                height, width = frame.shape[:2]
+                x, y = int(punch.where[0] * width), int(punch.where[1] * height)
+                popups.append(Popup(x, y, now, POPUP_COLORS[total % len(POPUP_COLORS)]))
+                if args.debug:
+                    print(f"{now:6.2f}s  {punch.arm:5}  combo {combo.count}")
 
             popups = [p for p in popups if now - p.born < POPUP_SECONDS]
             draw_popups(frame, popups, now)
@@ -148,7 +171,19 @@ def main():
     parser.add_argument(
         "--max-duration", type=float, default=0.35, help="seconds a punch may take from guard (default: 0.35)"
     )
-    parser.add_argument("--debug", action="store_true", help="show arm extension and log punches")
+    parser.add_argument(
+        "--close-up",
+        action="store_true",
+        help="for when you're close to the camera and your elbows are out of frame: count bursts of motion "
+        "instead of tracking your arms",
+    )
+    parser.add_argument(
+        "--motion-threshold",
+        type=float,
+        default=0.06,
+        help="close-up mode: share of the frame that has to move to count as a punch (default: 0.06)",
+    )
+    parser.add_argument("--debug", action="store_true", help="show what the detector measures and log punches")
     run(parser.parse_args())
 
 
