@@ -31,10 +31,26 @@ cuts it into `sounds/hus1.wav` … `hus6.wav`. Each punch plays the next one.
 hushus
 ```
 
-Run it from the repo root so it finds `sounds/`. Stand far enough back that your head, shoulders and both arms are in frame.
+Run it from the repo root so it finds `sounds/`. Stand far enough back that your head, shoulders and both arms are in frame,
+fists included when your arms are out. About 2 m works for a laptop camera.
 The first run downloads the pose model (about 9 MB) to `~/.cache/hushus`.
 Press `Q` or `Esc` to quit. On macOS, allow camera access for your terminal
 if it asks.
+
+### Close-up mode
+
+If you can't get that far back, for example the laptop has to stay on your
+desk, use close-up mode:
+
+```bash
+hushus --close-up
+```
+
+It doesn't track your arms at all. A punch is the biggest, fastest thing that
+happens in the picture, so it counts bursts where a large part of the frame
+changes at once. It catches hooks as well as straight punches, but anything
+big and sudden counts too, like leaning in or waving. If it triggers too
+easily, raise `--motion-threshold`; if it misses punches, lower it.
 
 ## How punches are detected
 
@@ -54,9 +70,11 @@ punch again, so holding it out only counts once.
 | --- | --- | --- |
 | `--extended` | `0.85` | How straight the arm has to get. Lower it if punches don't register. |
 | `--max-duration` | `0.35` | Seconds a punch may take. Raise it if you punch slowly. |
+| `--close-up` | off | Count bursts of motion instead of tracking your arms. |
+| `--motion-threshold` | `0.06` | Close-up mode: share of the frame that has to move for a punch. |
 | `--source` | `0` | Camera index, or a path to a video file. |
 | `--sounds` | `sounds` | Folder with the `hus*.wav` clips. |
-| `--debug` | off | Shows each arm's extension and prints punches to the terminal. |
+| `--debug` | off | Shows what the detector measures and prints punches to the terminal. |
 
 `--debug` with `--source my-recording.mp4` is the easiest way to tune the
 thresholds for your setup.
@@ -68,8 +86,9 @@ pip install -e '.[dev]'
 pytest
 ```
 
-The punch logic in `src/hushus/punches.py` doesn't touch the camera or the
-model, so it's tested with plain landmark data.
+The detectors in `src/hushus/punches.py` and `src/hushus/motion.py` don't
+touch the camera or the model, so they're tested with plain landmark data and
+synthetic frames.
 
 ## License
 
