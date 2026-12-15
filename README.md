@@ -77,6 +77,7 @@ punch again, so holding it out only counts once.
 | `--motion-threshold` | `0.03` | Close-up mode: share of the frame that has to move for a punch. |
 | `--source` | `0` | Camera index, or a path to a video file. |
 | `--sounds` | `sounds` | Folder with the `hus*.wav` clips. |
+| `--record` | off | Saves the raw camera feed to an `.mp4` you can replay with `--source`. |
 | `--debug` | off | Shows what the detector measures and prints punches to the terminal. |
 
 `--debug` with `--source my-recording.mp4` is the easiest way to tune the

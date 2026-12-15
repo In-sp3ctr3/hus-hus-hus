@@ -3,9 +3,12 @@
 import cv2
 from mediapipe.tasks.python import vision
 
-# Upper body only. Legs are never in frame when you're punching at a webcam.
-POSE_CONNECTIONS = [(c.start, c.end) for c in vision.PoseLandmarksConnections.POSE_LANDMARKS if c.end <= 24]
+from hushus.punches import ARMS
+
+# Just the arms: shoulder to elbow to wrist. The hand tracker covers the rest.
+POSE_CONNECTIONS = [pair for shoulder, elbow, wrist in ARMS.values() for pair in ((shoulder, elbow), (elbow, wrist))]
 HAND_CONNECTIONS = [(c.start, c.end) for c in vision.HandLandmarksConnections.HAND_CONNECTIONS]
+ARM_JOINTS = {joint for joints in ARMS.values() for joint in joints}
 FINGERTIPS = (4, 8, 12, 16, 20)
 # Below this the pose model is guessing, usually about joints outside the frame.
 MIN_VISIBILITY = 0.5
@@ -26,8 +29,8 @@ def to_pixels(landmark, frame):
 def draw_pose(frame, landmarks):
     points = {
         index: to_pixels(landmark, frame)
-        for index, landmark in enumerate(landmarks[:25])
-        if landmark.visibility >= MIN_VISIBILITY and 0 <= landmark.x <= 1 and 0 <= landmark.y <= 1
+        for index, landmark in enumerate(landmarks)
+        if index in ARM_JOINTS and landmark.visibility >= MIN_VISIBILITY and 0 <= landmark.x <= 1 and 0 <= landmark.y <= 1
     }
     for start, end in POSE_CONNECTIONS:
         if start in points and end in points:
