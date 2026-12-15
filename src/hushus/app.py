@@ -24,11 +24,10 @@ MODEL_URLS = {
 }
 MODEL_DIR = Path.home() / ".cache" / "hushus"
 WINDOW = "hus hus hus"
-# Running both trackers on every frame is too slow for camera speed, so the
-# one that only draws runs every other frame and reuses its last result, which
-# is one frame old and doesn't show. In pose mode that's the hand tracker; in
-# close-up mode the hand tracker filters out pull-backs, so the pose tracker.
-EVERY_OTHER = 2
+# The hand tracker costs more than everything else put together. Running it
+# every other frame keeps the loop at camera speed; the skipped frame reuses
+# the last result, which is one frame old and doesn't show.
+HAND_EVERY = 2
 POPUP_SECONDS = 0.8
 # BGR, cycled per punch so a combo doesn't read as one blob.
 POPUP_COLORS = [(0, 215, 255), (90, 90, 255), (255, 170, 60)]
@@ -127,9 +126,9 @@ def run(args):
     total = 0
     fps = 0.0
     previous = None
-    pose = hands = None
-    pose_every, hand_every = (EVERY_OTHER, 1) if args.close_up else (1, EVERY_OTHER)
+    hands = None
 
+    # In close-up mode the trackers only draw; the punches come from motion.
     with create_pose_landmarker() as pose_landmarker, create_hand_landmarker() as hand_landmarker:
         start = time.monotonic()
         for tick in itertools.count():
@@ -155,14 +154,13 @@ def run(args):
             previous = now
 
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            if tick % pose_every == 0:
-                pose = pose_landmarker.detect_for_video(image, int(now * 1000))
-            if tick % hand_every == 0:
+            pose = pose_landmarker.detect_for_video(image, int(now * 1000))
+            if tick % HAND_EVERY == 0:
                 hands = hand_landmarker.detect_for_video(image, int(now * 1000))
 
             # Before drawing anything, or the overlay itself would count as motion.
             if args.close_up:
-                punches = detector.update(frame, now, hands=len(hands.hand_landmarks))
+                punches = detector.update(frame, now)
             else:
                 punches = punches_from_pose(detector, pose, now)
 
