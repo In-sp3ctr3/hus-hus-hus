@@ -1,0 +1,70 @@
+"""Close-up punch detection from raw frame motion.
+
+When you sit close to the camera your elbows are out of frame and the pose
+model loses your arms. Your fists are still in frame, though, and a punch is
+the fastest, biggest thing that happens in the picture: for a frame or two a
+large part of the image changes at once. This counts those bursts.
+
+It doesn't know which arm threw the punch, so ``Punch.arm`` is just the side
+of the frame where most of the motion was.
+"""
+
+import cv2
+import numpy as np
+
+from hushus.punches import Punch
+
+# Frames are shrunk to this size first, which makes the threshold independent
+# of the camera resolution and keeps this cheap.
+SIZE = (160, 120)
+# How much a pixel's brightness has to change between frames to count as moving.
+PIXEL_CHANGE = 25
+
+
+class MotionPunchDetector:
+    """Counts a punch whenever the share of moving pixels peaks above ``threshold``.
+
+    Bursts closer together than ``min_gap`` seconds are treated as one, so the
+    punch and pulling the fist back don't count twice.
+    """
+
+    def __init__(self, threshold=0.06, min_gap=0.3):
+        self.threshold = threshold
+        self.min_gap = min_gap
+        self.level = 0.0
+        self._previous_frame = None
+        self._previous_level = 0.0
+        self._candidate = None  # (level, time, x, y) of the last frame
+        self._last_punch = -np.inf
+
+    def update(self, frame, now):
+        gray = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(frame, SIZE), cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        previous, self._previous_frame = self._previous_frame, gray
+        if previous is None:
+            return []
+
+        moving = cv2.absdiff(gray, previous) > PIXEL_CHANGE
+        level = float(moving.mean())
+        ys, xs = np.nonzero(moving)
+        x, y = (xs.mean() / SIZE[0], ys.mean() / SIZE[1]) if len(xs) else (0.5, 0.5)
+
+        # The last frame was a peak if motion rose into it and fell after it.
+        punches = []
+        candidate = self._candidate
+        if (
+            candidate is not None
+            and candidate[0] >= self.threshold
+            and self._previous_level <= candidate[0] >= level
+            and candidate[1] - self._last_punch >= self.min_gap
+        ):
+            _, peak_time, peak_x, peak_y = candidate
+            punches.append(Punch("left" if peak_x < 0.5 else "right", peak_time, (peak_x, peak_y)))
+            self._last_punch = peak_time
+
+        self._previous_level = candidate[0] if candidate else 0.0
+        self._candidate = (level, now, x, y)
+        self.level = level
+        return punches
+
+    def readout(self):
+        return [f"motion: {self.level:.2f} (needs {self.threshold:.2f})"]

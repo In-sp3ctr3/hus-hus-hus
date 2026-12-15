@@ -22,6 +22,9 @@ ARMS = {"left": (11, 13, 15), "right": (12, 14, 16)}
 class Punch:
     arm: str
     time: float
+    # Where on screen it happened, as fractions of the frame size, if the
+    # detector knows. The app falls back to the wrist position otherwise.
+    where: tuple | None = None
 
 
 def extension(shoulder, elbow, wrist):
@@ -71,6 +74,9 @@ class PunchDetector:
                     punches.append(Punch(arm, now))
                 self._left_guard_at[arm] = None
         return punches
+
+    def readout(self):
+        return [f"{arm}: {'-' if reach is None else f'{reach:.2f}'}" for arm, reach in self.extensions.items()]
 
 
 class ComboCounter:
