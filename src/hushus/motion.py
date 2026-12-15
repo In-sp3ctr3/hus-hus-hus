@@ -25,12 +25,16 @@ class MotionPunchDetector:
     """Counts a punch whenever the share of moving pixels peaks above ``threshold``.
 
     Bursts closer together than ``min_gap`` seconds are treated as one, so the
-    punch and pulling the fist back don't count twice.
+    punch and pulling the fist back don't count twice. Nothing counts for the
+    first ``warmup`` seconds, while the camera is still adjusting its exposure
+    and the whole picture changes brightness.
     """
 
-    def __init__(self, threshold=0.03, min_gap=0.3):
+    def __init__(self, threshold=0.03, min_gap=0.3, warmup=0.5):
         self.threshold = threshold
         self.min_gap = min_gap
+        self.warmup = warmup
+        self._start = None
         self.level = 0.0
         self._previous_frame = None
         self._previous_level = 0.0
@@ -41,6 +45,7 @@ class MotionPunchDetector:
         gray = cv2.GaussianBlur(cv2.cvtColor(cv2.resize(frame, SIZE), cv2.COLOR_BGR2GRAY), (5, 5), 0)
         previous, self._previous_frame = self._previous_frame, gray
         if previous is None:
+            self._start = now
             return []
 
         moving = cv2.absdiff(gray, previous) > PIXEL_CHANGE
@@ -56,6 +61,7 @@ class MotionPunchDetector:
             and candidate[0] >= self.threshold
             and self._previous_level <= candidate[0] >= level
             and candidate[1] - self._last_punch >= self.min_gap
+            and candidate[1] - self._start >= self.warmup
         ):
             _, peak_time, peak_x, peak_y = candidate
             punches.append(Punch("left" if peak_x < 0.5 else "right", peak_time, (peak_x, peak_y)))
