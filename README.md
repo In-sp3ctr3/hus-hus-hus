@@ -52,7 +52,10 @@ The trackers still draw your skeleton and hands, but they don't decide what
 counts. A punch is the biggest, fastest thing that
 happens in the picture, so it counts bursts where a large part of the frame
 changes at once. It catches hooks as well as straight punches, but anything
-big and sudden counts too, like leaning in or waving. If it triggers too
+big and sudden counts too, like leaning in or waving. Pulling your fist
+back to guard is filtered out with the hand tracker: a real punch blurs your
+fist enough that the tracker briefly loses it, while on the way back both
+hands stay tracked. If it triggers too
 easily, raise `--motion-threshold`; if it misses punches, lower it.
 
 ## How punches are detected
