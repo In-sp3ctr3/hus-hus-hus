@@ -180,8 +180,8 @@ def main():
     parser.add_argument(
         "--motion-threshold",
         type=float,
-        default=0.06,
-        help="close-up mode: share of the frame that has to move to count as a punch (default: 0.06)",
+        default=0.03,
+        help="close-up mode: share of the frame that has to move to count as a punch (default: 0.03)",
     )
     parser.add_argument("--debug", action="store_true", help="show what the detector measures and log punches")
     run(parser.parse_args())

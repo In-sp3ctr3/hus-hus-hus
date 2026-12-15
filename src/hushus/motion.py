@@ -28,7 +28,7 @@ class MotionPunchDetector:
     punch and pulling the fist back don't count twice.
     """
 
-    def __init__(self, threshold=0.06, min_gap=0.3):
+    def __init__(self, threshold=0.03, min_gap=0.3):
         self.threshold = threshold
         self.min_gap = min_gap
         self.level = 0.0

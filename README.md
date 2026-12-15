@@ -71,7 +71,7 @@ punch again, so holding it out only counts once.
 | `--extended` | `0.85` | How straight the arm has to get. Lower it if punches don't register. |
 | `--max-duration` | `0.35` | Seconds a punch may take. Raise it if you punch slowly. |
 | `--close-up` | off | Count bursts of motion instead of tracking your arms. |
-| `--motion-threshold` | `0.06` | Close-up mode: share of the frame that has to move for a punch. |
+| `--motion-threshold` | `0.03` | Close-up mode: share of the frame that has to move for a punch. |
 | `--source` | `0` | Camera index, or a path to a video file. |
 | `--sounds` | `sounds` | Folder with the `hus*.wav` clips. |
 | `--debug` | off | Shows what the detector measures and prints punches to the terminal. |
