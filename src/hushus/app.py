@@ -26,6 +26,11 @@ POPUP_SECONDS = 0.8
 # BGR, cycled per punch so a combo doesn't read as one blob.
 POPUP_COLORS = [(0, 215, 255), (90, 90, 255), (255, 170, 60)]
 FONT = cv2.FONT_HERSHEY_DUPLEX
+# Close-up mode effects.
+TRAIL_FADE = 0.75  # share of the trail left after each frame
+TRAIL_COLOR = np.array((255, 60, 220), np.float32) * 0.45  # BGR, hot pink, half strength
+SHAKE_SECONDS = 0.15
+SHAKE_PIXELS = 14
 
 
 @dataclass
@@ -59,10 +64,31 @@ def draw_arms(frame, landmarks):
             cv2.circle(frame, point, 6, (255, 255, 255), -1, cv2.LINE_AA)
 
 
+def draw_trail(frame, trail):
+    """Adds a glow wherever something moved recently."""
+    height, width = frame.shape[:2]
+    glow = cv2.GaussianBlur(cv2.resize(trail, (width, height)), (0, 0), 5)
+    frame[:] = np.clip(frame + glow[..., None] * TRAIL_COLOR, 0, 255).astype(np.uint8)
+
+
+def shake(frame, popups, now, rng):
+    """Jolts the picture for a moment after each punch."""
+    fresh = [now - p.born for p in popups if now - p.born < SHAKE_SECONDS]
+    if not fresh:
+        return frame
+    strength = SHAKE_PIXELS * (1 - min(fresh) / SHAKE_SECONDS)
+    dx, dy = rng.uniform(-strength, strength, 2)
+    shift = np.float32([[1, 0, dx], [0, 1, dy]])
+    return cv2.warpAffine(frame, shift, frame.shape[1::-1], borderMode=cv2.BORDER_REFLECT)
+
+
 def draw_popups(frame, popups, now):
     for popup in popups:
         age = (now - popup.born) / POPUP_SECONDS
         layer = frame.copy()
+        # Shockwave ring that grows and thins out.
+        radius = int(30 + 220 * age**0.5)
+        cv2.circle(layer, (popup.x, popup.y), radius, popup.color, max(1, int(14 * (1 - age))), cv2.LINE_AA)
         origin = (popup.x - 60, popup.y - 40 - int(80 * age))
         cv2.putText(layer, "HUS", origin, FONT, 2.2, (0, 0, 0), 12, cv2.LINE_AA)
         cv2.putText(layer, "HUS", origin, FONT, 2.2, popup.color, 5, cv2.LINE_AA)
@@ -120,6 +146,8 @@ def run(args):
     player = HusPlayer(args.sounds)
     popups = []
     total = 0
+    trail = np.zeros_like(detector.moving) if args.close_up else None
+    rng = np.random.default_rng()
 
     # Close-up mode works on raw motion and doesn't need the pose model.
     with nullcontext() if args.close_up else create_landmarker() as landmarker:
@@ -137,6 +165,8 @@ def run(args):
 
             if args.close_up:
                 punches = detector.update(frame, now)
+                trail = np.maximum(trail * TRAIL_FADE, detector.moving)
+                draw_trail(frame, trail)
             else:
                 punches = punches_from_pose(landmarker, detector, frame, now)
 
@@ -152,6 +182,7 @@ def run(args):
 
             popups = [p for p in popups if now - p.born < POPUP_SECONDS]
             draw_popups(frame, popups, now)
+            frame = shake(frame, popups, now, rng)
             draw_hud(frame, total, combo, detector, now, args.debug)
             cv2.imshow(WINDOW, frame)
             if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
