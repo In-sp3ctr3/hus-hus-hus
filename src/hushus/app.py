@@ -1,7 +1,7 @@
-"""Webcam loop: tracks your pose, spots punches, plays a HUS for each one."""
+"""Webcam loop: tracks your pose and hands, spots punches, plays a HUS for each one."""
 
 import argparse
-from contextlib import nullcontext
+import itertools
 from dataclasses import dataclass, replace
 from pathlib import Path
 import time
@@ -9,19 +9,25 @@ import urllib.request
 
 import cv2
 import mediapipe as mp
-import numpy as np
 from mediapipe.tasks.python import vision
 
 from hushus.motion import MotionPunchDetector
+from hushus.overlay import draw_hand, draw_pose
 from hushus.punches import ARMS, ComboCounter, PunchDetector
 from hushus.sound import HusPlayer
 
-MODEL_URL = (
-    "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-    "pose_landmarker_full/float16/1/pose_landmarker_full.task"
-)
-MODEL_PATH = Path.home() / ".cache" / "hushus" / "pose_landmarker_full.task"
+MODEL_URLS = {
+    "pose": "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
+    "pose_landmarker_full/float16/1/pose_landmarker_full.task",
+    "hand": "https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
+    "hand_landmarker/float16/1/hand_landmarker.task",
+}
+MODEL_DIR = Path.home() / ".cache" / "hushus"
 WINDOW = "hus hus hus"
+# The hand tracker costs more than everything else put together. Running it
+# every other frame keeps the loop at camera speed; the skipped frame reuses
+# the last result, which is one frame old and doesn't show.
+HAND_EVERY = 2
 POPUP_SECONDS = 0.8
 # BGR, cycled per punch so a combo doesn't read as one blob.
 POPUP_COLORS = [(0, 215, 255), (90, 90, 255), (255, 170, 60)]
@@ -36,27 +42,16 @@ class Popup:
     color: tuple
 
 
-def model_path():
-    if not MODEL_PATH.exists():
-        print("Downloading the pose model (about 9 MB)...", flush=True)
-        MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-        partial = MODEL_PATH.with_suffix(".part")
-        urllib.request.urlretrieve(MODEL_URL, partial)
-        partial.replace(MODEL_PATH)
-    return MODEL_PATH
-
-
-def to_pixels(landmark, frame):
-    height, width = frame.shape[:2]
-    return int(landmark.x * width), int(landmark.y * height)
-
-
-def draw_arms(frame, landmarks):
-    for joints in ARMS.values():
-        points = [to_pixels(landmarks[i], frame) for i in joints]
-        cv2.polylines(frame, [np.array(points, dtype=np.int32)], False, (255, 255, 255), 3, cv2.LINE_AA)
-        for point in points:
-            cv2.circle(frame, point, 6, (255, 255, 255), -1, cv2.LINE_AA)
+def model_path(name):
+    url = MODEL_URLS[name]
+    path = MODEL_DIR / url.rsplit("/", 1)[1]
+    if not path.exists():
+        print(f"Downloading the {name} model...", flush=True)
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        partial = path.with_suffix(".part")
+        urllib.request.urlretrieve(url, partial)
+        partial.replace(path)
+    return str(path)
 
 
 def draw_popups(frame, popups, now):
@@ -69,8 +64,10 @@ def draw_popups(frame, popups, now):
         cv2.addWeighted(layer, 1 - age, frame, age, 0, dst=frame)
 
 
-def draw_hud(frame, total, combo, detector, now, debug):
+def draw_hud(frame, total, combo, detector, now, fps, debug):
     cv2.putText(frame, f"punches {total}", (20, 40), FONT, 1, (255, 255, 255), 2, cv2.LINE_AA)
+    fps_text = f"{fps:.0f} FPS"
+    cv2.putText(frame, fps_text, (frame.shape[1] - 130, 40), FONT, 0.8, (120, 255, 0), 2, cv2.LINE_AA)
     if combo.active(now) and combo.count > 1:
         cv2.putText(frame, f"{combo.count} combo", (20, 110), FONT, 2.2, (0, 0, 0), 10, cv2.LINE_AA)
         cv2.putText(frame, f"{combo.count} combo", (20, 110), FONT, 2.2, (0, 215, 255), 4, cv2.LINE_AA)
@@ -79,25 +76,30 @@ def draw_hud(frame, total, combo, detector, now, debug):
             cv2.putText(frame, text, (20, frame.shape[0] - 20 - 30 * row), FONT, 0.8, (0, 255, 0), 2, cv2.LINE_AA)
 
 
-def create_landmarker():
+def create_pose_landmarker():
     options = vision.PoseLandmarkerOptions(
-        base_options=mp.tasks.BaseOptions(model_asset_path=str(model_path())),
+        base_options=mp.tasks.BaseOptions(model_asset_path=model_path("pose")),
         running_mode=vision.RunningMode.VIDEO,
     )
     return vision.PoseLandmarker.create_from_options(options)
 
 
-def punches_from_pose(landmarker, detector, frame, now):
-    """Runs pose tracking on the frame, draws the arms and returns the punches."""
-    rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    result = landmarker.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), int(now * 1000))
-    if not result.pose_landmarks:
+def create_hand_landmarker():
+    options = vision.HandLandmarkerOptions(
+        base_options=mp.tasks.BaseOptions(model_asset_path=model_path("hand")),
+        running_mode=vision.RunningMode.VIDEO,
+        num_hands=2,
+    )
+    return vision.HandLandmarker.create_from_options(options)
+
+
+def punches_from_pose(detector, pose, now):
+    if not pose.pose_landmarks:
         return []
-    landmarks = result.pose_landmarks[0]
-    draw_arms(frame, landmarks)
+    wrists = pose.pose_landmarks[0]
     return [
-        replace(punch, where=(landmarks[ARMS[punch.arm][2]].x, landmarks[ARMS[punch.arm][2]].y))
-        for punch in detector.update(result.pose_world_landmarks[0], now)
+        replace(punch, where=(wrists[ARMS[punch.arm][2]].x, wrists[ARMS[punch.arm][2]].y))
+        for punch in detector.update(pose.pose_world_landmarks[0], now)
     ]
 
 
@@ -120,11 +122,14 @@ def run(args):
     player = HusPlayer(args.sounds)
     popups = []
     total = 0
+    fps = 0.0
+    previous = None
+    hands = None
 
-    # Close-up mode works on raw motion and doesn't need the pose model.
-    with nullcontext() if args.close_up else create_landmarker() as landmarker:
+    # In close-up mode the trackers only draw; the punches come from motion.
+    with create_pose_landmarker() as pose_landmarker, create_hand_landmarker() as hand_landmarker:
         start = time.monotonic()
-        while True:
+        for tick in itertools.count():
             ok, frame = capture.read()
             if not ok:
                 break
@@ -135,10 +140,25 @@ def run(args):
                 now = frame_index / file_fps
                 frame_index += 1
 
+            if previous is not None and now > previous:
+                fps = 0.9 * fps + 0.1 / (now - previous) if fps else 1 / (now - previous)
+            previous = now
+
+            image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            pose = pose_landmarker.detect_for_video(image, int(now * 1000))
+            if tick % HAND_EVERY == 0:
+                hands = hand_landmarker.detect_for_video(image, int(now * 1000))
+
+            # Before drawing anything, or the overlay itself would count as motion.
             if args.close_up:
                 punches = detector.update(frame, now)
             else:
-                punches = punches_from_pose(landmarker, detector, frame, now)
+                punches = punches_from_pose(detector, pose, now)
+
+            if pose.pose_landmarks:
+                draw_pose(frame, pose.pose_landmarks[0])
+            for landmarks, handedness in zip(hands.hand_landmarks, hands.handedness):
+                draw_hand(frame, landmarks, handedness[0].category_name, handedness[0].score)
 
             for punch in punches:
                 total += 1
@@ -152,7 +172,7 @@ def run(args):
 
             popups = [p for p in popups if now - p.born < POPUP_SECONDS]
             draw_popups(frame, popups, now)
-            draw_hud(frame, total, combo, detector, now, args.debug)
+            draw_hud(frame, total, combo, detector, now, fps, args.debug)
             cv2.imshow(WINDOW, frame)
             if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                 break
