@@ -13,8 +13,9 @@ The video plays at quarter speed. Tap Space each time a fist goes out, so a
 session.punches.json after every change, so you can stop and resume.
 
     Space  mark a punch here        K      pause / play
+    J L    jump to the previous / next mark, and pause there
     X      delete the nearest mark  , .    step one frame (when paused)
-    J L    jump back / ahead 1 s    Q      save and quit
+    Q      save and quit
 """
 
 import argparse
@@ -29,23 +30,27 @@ DELETE_RADIUS = 6  # frames either side of the playhead that X looks for a mark 
 
 
 class Video:
-    """Frame-accurate access to a video file, reading ahead sequentially when it can."""
+    """Every frame of a video, decoded once and kept as JPEG in memory.
+
+    Seeking an mp4 with OpenCV lands on the nearest keyframe rather than the
+    frame asked for, which makes stepping back unreliable.
+    """
 
     def __init__(self, path):
-        self._capture = cv2.VideoCapture(str(path))
-        self.fps = self._capture.get(cv2.CAP_PROP_FPS) or 30
-        self.length = int(self._capture.get(cv2.CAP_PROP_FRAME_COUNT))
-        self._next = 0
+        capture = cv2.VideoCapture(str(path))
+        self.fps = capture.get(cv2.CAP_PROP_FPS) or 30
+        self._frames = []
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            height = round(frame.shape[0] * DISPLAY_WIDTH / frame.shape[1])
+            self._frames.append(cv2.imencode(".jpg", cv2.resize(frame, (DISPLAY_WIDTH, height)))[1])
+        capture.release()
+        self.length = len(self._frames)
 
     def frame(self, index):
-        if index != self._next:
-            self._capture.set(cv2.CAP_PROP_POS_FRAMES, index)
-        ok, frame = self._capture.read()
-        self._next = index + 1
-        if not ok:
-            return None
-        height = round(frame.shape[0] * DISPLAY_WIDTH / frame.shape[1])
-        return cv2.resize(frame, (DISPLAY_WIDTH, height))
+        return cv2.imdecode(self._frames[index], cv2.IMREAD_COLOR)
 
 
 def draw(frame, index, video, marks, paused):
@@ -54,7 +59,7 @@ def draw(frame, index, video, marks, paused):
         cv2.rectangle(frame, (0, 0), (DISPLAY_WIDTH - 1, height - 1), (0, 0, 255), 10)
         put_text(frame, "PUNCH", (DISPLAY_WIDTH // 2 - 70, 80), 1.6)
     put_text(frame, f"{index / video.fps:6.2f}s  {len(marks)} punches{'  PAUSED' if paused else ''}", (15, 35), 0.8)
-    put_text(frame, "Space punch  K pause  X delete  , . step  J L 1s  Q quit", (15, height - 45), 0.6)
+    put_text(frame, "Space punch  K pause  J L prev/next mark  X delete  , . step  Q quit", (15, height - 45), 0.6)
 
     # Timeline: a tick per mark and the playhead.
     bar = height - 20
@@ -79,6 +84,7 @@ def main():
     args = parser.parse_args()
 
     marks_path = args.video.with_suffix(".punches.json")
+    print("Loading video...", flush=True)
     video = Video(args.video)
     marks = set(json.loads(marks_path.read_text())["punches"]) if marks_path.exists() else set()
     index = max(0, max(marks, default=0) - round(video.fps))  # resume a second before the last mark
@@ -87,8 +93,6 @@ def main():
 
     while 0 <= index < video.length:
         frame = video.frame(index)
-        if frame is None:
-            break
         draw(frame, index, video, marks, paused)
         cv2.imshow("label punches", frame)
         key = cv2.waitKey(0 if paused else delay) & 0xFF
@@ -110,7 +114,13 @@ def main():
         if key == ord("k"):
             paused = not paused
             continue
-        step = {ord(","): -1, ord("."): 1, ord("j"): -round(video.fps), ord("l"): round(video.fps)}.get(key)
+        if key in (ord("j"), ord("l")):
+            earlier, later = [m for m in marks if m < index], [m for m in marks if m > index]
+            target = max(earlier, default=None) if key == ord("j") else min(later, default=None)
+            if target is not None:
+                index, paused = target, True
+            continue
+        step = {ord(","): -1, ord("."): 1}.get(key)
         if step is not None:
             index = min(max(0, index + step), video.length - 1)
         elif not paused:
